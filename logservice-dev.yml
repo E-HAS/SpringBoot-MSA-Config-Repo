@@ -1,6 +1,6 @@
 server:
   port: 514
-  shutdown: graceful                    # K8s 롤링 업데이트 시 처리 중인 요청 및 배치 마무리
+  shutdown: graceful                    # K8s 롤링 업데이트 시 진행 중인 요청 및 배치 마무리
   compression:
     enabled: true                       # 대용량 로그 조회 API 응답 GZIP 압축
     mime-types: application/json
@@ -12,7 +12,7 @@ server:
 
 spring:
   lifecycle:
-    timeout-per-shutdown-phase: 30s     # 진행 중인 Kafka/분별 배치 완료 대기 시간
+    timeout-per-shutdown-phase: 30s     # 종료 시 버퍼에 남은 로그 DB 적재 완료 대기 시간
 
   datasource:
     # [DB 핵심] rewriteBatchedStatements=true 필수: JDBC batchUpdate를 MySQL 다중 VALUES 벌크 INSERT로 변환
@@ -21,8 +21,7 @@ spring:
     password: ${MYSQL_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      # 분별 배치 Bulk Insert 스레드 + API 조회 트래픽을 고려한 커넥션 풀 크기
-      maximum-pool-size: 30
+      maximum-pool-size: 30             # 배치 적재 + 조회 API 동시 처리를 위한 커넥션 풀
       minimum-idle: 10
       connection-timeout: 5000
       max-lifetime: 1800000
@@ -30,16 +29,14 @@ spring:
       pool-name: LogServiceHikariPool
 
   jpa:
-    open-in-view: false                 # [API 핵심] 컨트롤러/직렬화 구간의 불필요한 DB 커넥션 점유 차단
+    open-in-view: false                 # [API 핵심] 컨트롤러 직렬화 구간의 불필요한 DB 커넥션 점유 차단
     hibernate:
-      ddl-auto: update                  # 운영 전환 시 validate 권장
+      ddl-auto: update                  # 운영 환경 전환 시 validate 권장
     properties:
       hibernate:
-        # [DB 핵심] 대규모 트래픽에서 SQL 콘솔 출력은 심각한 I/O 병목 유발 -> 비활성화
-        show_sql: false
+        show_sql: false                 # [DB 핵심] 대용량 처리 시 SQL 콘솔 출력 비활성화
         format_sql: false
         use_sql_comments: false
-        # MySQL 드라이버와 일치하도록 MySQLDialect 지정 (기존 MariaDBDialect 불일치 수정)
         dialect: org.hibernate.dialect.MySQLDialect
         jdbc:
           batch_size: 1000
@@ -62,7 +59,7 @@ spring:
 
 logging:
   level:
-    # [성능 핵심] 대용량 처리 시 ROOT DEBUG 및 Hibernate 바인딩 TRACE 제거
+    # [성능 핵심] 대용량 트래픽에서 ROOT DEBUG 및 Hibernate 바인딩 TRACE 제거
     ROOT: INFO
     com.msa.log: INFO
     com.msa.auth: INFO
@@ -78,19 +75,21 @@ logging:
 value:
   log:
     pipeline:
-      # [분별 배치 설정] 기존 로컬 파일 스풀(value.log.storage.*) 완전 제거 후 Redis 분별 배치로 전환
-      scheduler-interval-ms: 5000       # 마감된 분(yyyyMMddHHmm) 버킷 스캔 주기 (5초)
-      bucket-grace-seconds: 5           # 예: 01:01 분 로그의 지연 도착을 5초 대기 후 01:02:05에 배치 마감
-      max-buckets-per-cycle: 10         # 1회 스케줄러 사이클당 최대 처리 분 버킷 수
-      db-chunk-size: 1000               # JDBC Bulk Insert 1회 청크 단위
-      max-orphan-retry: 5               # 부모 REQUEST 미도착 STEP/RESPONSE 최대 재시도 횟수 (초과 시 DLT 격리)
-      req-cache-ttl-seconds: 600        # 부모 req_id -> log_seq 캐시 TTL (10분)
-      redis-stage-ttl-seconds: 3600     # Redis 분별 적재 대기열 안전 TTL (1시간)
-      redis-bucket-status-ttl-seconds: 3600  # Redis 분별 처리 상태(COLLECTING/PROCESSING/COMPLETED) 보관 TTL (1시간)
-      redis-bucket-timeline-limit: 120  # 최근 분별 상태 이력 최대 보관 개수 (최근 2시간)
-      redis-loaded-ttl-seconds: 600     # 서비스별 적재 완료 알림 키 TTL (10분)
-      redis-recent-buckets-limit: 30    # 서비스별 최근 분 버킷 ZSet 보관 개수
-      redis-lock-ttl-seconds: 120       # K8s 다중 Pod 중복 배치 방지용 분산 락 TTL (120초)
+      # [핵심 배치 조건] 4,000건 도달 OR 1초 경과 시 DB 일괄 적재 (Redis에는 원문 로그 저장 안 함)
+      batch-size: 4000                  # 배치 트리거 임계 건수 (4,000건 도달 시 즉시 DB 적재)
+      flush-interval-ms: 1000           # 주기적 배치 트리거 간격 (1초마다 DB 적재)
+      max-buffer-size: 20000            # OOM 방지용 인메모리 버퍼 백프레셔 상한
+      db-chunk-size: 1000               # MySQL JDBC Bulk Insert 1회 청크 단위 (패킷/락 최적화)
+      db-retry-max-attempts: 3          # DB 일시 장애 시 배치 재시도 횟수 (초과 시 DLT 격리)
+      db-retry-backoff-ms: 1000         # DB 재시도 초기 백오프(ms, 지수 증가: 1s -> 2s -> 4s)
+      max-orphan-retry: 5               # 부모 REQUEST 미도착 STEP/RESPONSE 최대 재시도 주기 (약 5초)
+      req-cache-ttl-seconds: 300        # 로컬 인메모리 req_id -> log_seq 캐시 TTL (5분)
+      # [Redis 상태 전용 설정] 오직 배치 처리 상태/건수/결과 요약만 저장
+      redis-status-ttl-seconds: 3600    # 최신 배치 상태 및 이력 보관 TTL (1시간)
+      redis-summary-ttl-seconds: 86400  # 누적 통계 요약 보관 TTL (24시간)
+      redis-history-limit: 50           # 최근 배치 처리 결과 이력 최대 보관 건수
+      redis-loaded-ttl-seconds: 600     # 서비스별 조회용 경량 메타데이터 TTL (10분)
+      redis-recent-buckets-limit: 30    # 서비스별 최근 분 인덱스 최대 보관 개수
   kafka:
     bootstrap-servers: ${KAFKA_SERVICE_URI:127.0.0.1:9092}
     consumer:
@@ -100,23 +99,26 @@ value:
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       partition-assignment-strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
-      # [Kafka 배치 핵심 튜닝]
-      max-poll-records: 1000            # 1회 poll()당 최대 수신 건수 (오프셋 커밋 1/1000 절감)
+      # [Kafka 4,000건 배치 소비 튜닝]
+      max-poll-records: 4000            # 1회 poll()당 최대 4,000건 일괄 수신
       fetch-min-bytes: 65536            # 최소 64KB 모일 때 브로커 응답
-      fetch-max-wait-ms: 500            # 64KB 미달 시 최대 500ms 대기 후 즉시 반환
-      max-poll-interval-ms: 300000      # 일시 지연 시 불필요한 컨슈머 리밸런싱 방지 (5분)
+      fetch-max-wait-ms: 300            # 64KB 미달 시 최대 300ms 대기 후 즉시 반환
+      max-partition-fetch-bytes: 10485760  # 파티션당 최대 10MB 수신 (4,000건 단건 poll 수용)
+      fetch-max-bytes: 52428800         # 1회 fetch 전체 상한 50MB
+      max-poll-interval-ms: 300000      # 일시 지연 시 불필요한 리밸런싱 방지 (5분)
+      poll-timeout-ms: 1000             # 비동기 ack 완료 후 빠른 오프셋 커밋 반영 주기 (1초)
       # 트래픽 비중(STEP >> REQ ≈ RES)에 맞춘 토픽별 독립 동시성
       req-concurrency: 2
       step-concurrency: 6
       res-concurrency: 2
-      retry-backoff-ms: 1000            # 장애 시 지수 백오프 초기 대기 시간 (1s -> 2s -> 4s)
-      retry-max-attempts: 3             # 최대 재시도 횟수 (초과 시 DLT 토픽으로 자동 격리)
+      retry-backoff-ms: 1000
+      retry-max-attempts: 3
     topics:
       log: log-topic
       log-req-topic: reqLogs
       log-step-topic: stepLogs
       log-res-topic: resLogs
-      dlt-suffix: .DLT                  # 처리 불가/최종 실패 메시지 격리용 Dead Letter Topic 접미사
+      dlt-suffix: .DLT                  # 처리 불가/최종 실패 레코드 격리용 Dead Letter Topic 접미사
 
 management:
   endpoints:
