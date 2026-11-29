@@ -1,94 +1,130 @@
 server:
   port: 514
-  shutdown: graceful          # K8s 롤링 업데이트 시 처리 중인 요청 마무리
+  shutdown: graceful                    # K8s 롤링 업데이트 시 처리 중인 요청 및 배치 마무리
+  compression:
+    enabled: true                       # 대용량 로그 조회 API 응답 GZIP 압축
+    mime-types: application/json
+  tomcat:
+    threads:
+      max: 200                          # API 조회 트래픽 대응 스레드 풀 상한
+      min-spare: 20
+    accept-count: 100
 
 spring:
   lifecycle:
-    timeout-per-shutdown-phase: 20s
+    timeout-per-shutdown-phase: 30s     # 진행 중인 Kafka/분별 배치 완료 대기 시간
+
   datasource:
-    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:30036}/${MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC
-    #url: jdbc:mariadb://127.0.0.1:3306/log_db?characterEncoding=UTF-8&serverTimezone=UTC
+    # [DB 핵심] rewriteBatchedStatements=true 필수: JDBC batchUpdate를 MySQL 다중 VALUES 벌크 INSERT로 변환
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:30036}/${MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC&rewriteBatchedStatements=true&useServerPrepStmts=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
     username: ${MYSQL_USERNAME}
     password: ${MYSQL_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
-    #driver-class-name: org.mariadb.jdbc.Driver
+    hikari:
+      # 분별 배치 Bulk Insert 스레드 + API 조회 트래픽을 고려한 커넥션 풀 크기
+      maximum-pool-size: 30
+      minimum-idle: 10
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      keepalive-time: 300000
+      pool-name: LogServiceHikariPool
+
   jpa:
+    open-in-view: false                 # [API 핵심] 컨트롤러/직렬화 구간의 불필요한 DB 커넥션 점유 차단
+    hibernate:
+      ddl-auto: update                  # 운영 전환 시 validate 권장
     properties:
       hibernate:
-        ddl-auto: update
-        show_sql: true         #모든 SQL문을 콘솔로 출력
-        format_sql: true       #JPA 실행쿼리 가독성있게 표현
-        use_sql_comments: true #SQL문 이외에 추가적인 정보 출력
-        dialect: org.hibernate.dialect.MariaDBDialect
+        # [DB 핵심] 대규모 트래픽에서 SQL 콘솔 출력은 심각한 I/O 병목 유발 -> 비활성화
+        show_sql: false
+        format_sql: false
+        use_sql_comments: false
+        # MySQL 드라이버와 일치하도록 MySQLDialect 지정 (기존 MariaDBDialect 불일치 수정)
+        dialect: org.hibernate.dialect.MySQLDialect
         jdbc:
           batch_size: 1000
         order_inserts: true
         order_updates: true
+
   security:
     user:
       name: root
       password: rootpassword
+
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
       port: ${REDIS_PORT:30379}
       password: ${REDIS_PASSWORD}
-      timeout: 2s
-      connect-timeout: 2s
+      timeout: 3s
+      connect-timeout: 3s
       database: 0
-      
+
 logging:
   level:
-    ROOT: DEBUG
-    com.msa.auth: DEBUG
-
-    org.hibernate.SQL: DEBUG
-    org.hibernate.orm.jdbc.bind: TRACE
-
+    # [성능 핵심] 대용량 처리 시 ROOT DEBUG 및 Hibernate 바인딩 TRACE 제거
+    ROOT: INFO
+    com.msa.log: INFO
+    com.msa.auth: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: OFF
+    org.apache.kafka: WARN
+    com.zaxxer.hikari: INFO
     sun.rmi: OFF
     sun.rmi.loader: OFF
     sun.rmi.transport: OFF
     sun.rmi.transport.tcp: OFF
-    
-    com.zaxxer.hikari: INFO
 
 value:
   log:
-    storage:
-      base-dir: ./data/log-spool
-      flush-batch-size: 2000
-      flush-interval-ms: 1000
-      process-interval-ms: 1000
-      max-files-per-cycle: 50
-      db-chunk-size: 1000
-      max-orphan-retry: 5
-      req-cache-ttl-ms: 180000
-      redis-loaded-ttl-seconds: 600 
-      redis-recent-buckets-limit: 30
+    pipeline:
+      # [분별 배치 설정] 기존 로컬 파일 스풀(value.log.storage.*) 완전 제거 후 Redis 분별 배치로 전환
+      scheduler-interval-ms: 5000       # 마감된 분(yyyyMMddHHmm) 버킷 스캔 주기 (5초)
+      bucket-grace-seconds: 5           # 예: 01:01 분 로그의 지연 도착을 5초 대기 후 01:02:05에 배치 마감
+      max-buckets-per-cycle: 10         # 1회 스케줄러 사이클당 최대 처리 분 버킷 수
+      db-chunk-size: 1000               # JDBC Bulk Insert 1회 청크 단위
+      max-orphan-retry: 5               # 부모 REQUEST 미도착 STEP/RESPONSE 최대 재시도 횟수 (초과 시 DLT 격리)
+      req-cache-ttl-seconds: 600        # 부모 req_id -> log_seq 캐시 TTL (10분)
+      redis-stage-ttl-seconds: 3600     # Redis 분별 적재 대기열 안전 TTL (1시간)
+      redis-bucket-status-ttl-seconds: 3600  # Redis 분별 처리 상태(COLLECTING/PROCESSING/COMPLETED) 보관 TTL (1시간)
+      redis-bucket-timeline-limit: 120  # 최근 분별 상태 이력 최대 보관 개수 (최근 2시간)
+      redis-loaded-ttl-seconds: 600     # 서비스별 적재 완료 알림 키 TTL (10분)
+      redis-recent-buckets-limit: 30    # 서비스별 최근 분 버킷 ZSet 보관 개수
+      redis-lock-ttl-seconds: 120       # K8s 다중 Pod 중복 배치 방지용 분산 락 TTL (120초)
   kafka:
     bootstrap-servers: ${KAFKA_SERVICE_URI:127.0.0.1:9092}
     consumer:
-          group-id: ${KAFKA_GROUP_ID:order-service-group}
-          auto-offset-reset: earliest
-          enable-auto-commit: false
-          key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-          value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-          partition-assignment-strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
-          concurrency: 3
+      group-id: ${KAFKA_GROUP_ID:order-service-group}
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      partition-assignment-strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+      # [Kafka 배치 핵심 튜닝]
+      max-poll-records: 1000            # 1회 poll()당 최대 수신 건수 (오프셋 커밋 1/1000 절감)
+      fetch-min-bytes: 65536            # 최소 64KB 모일 때 브로커 응답
+      fetch-max-wait-ms: 500            # 64KB 미달 시 최대 500ms 대기 후 즉시 반환
+      max-poll-interval-ms: 300000      # 일시 지연 시 불필요한 컨슈머 리밸런싱 방지 (5분)
+      # 트래픽 비중(STEP >> REQ ≈ RES)에 맞춘 토픽별 독립 동시성
+      req-concurrency: 2
+      step-concurrency: 6
+      res-concurrency: 2
+      retry-backoff-ms: 1000            # 장애 시 지수 백오프 초기 대기 시간 (1s -> 2s -> 4s)
+      retry-max-attempts: 3             # 최대 재시도 횟수 (초과 시 DLT 토픽으로 자동 격리)
     topics:
       log: log-topic
       log-req-topic: reqLogs
       log-step-topic: stepLogs
       log-res-topic: resLogs
-      
-management:                        
+      dlt-suffix: .DLT                  # 처리 불가/최종 실패 메시지 격리용 Dead Letter Topic 접미사
+
+management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics
   endpoint:
     health:
       probes:
         enabled: true
       show-details: never
- 

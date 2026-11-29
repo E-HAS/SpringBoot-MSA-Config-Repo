@@ -39,7 +39,7 @@ logging:
 
     org.hibernate.SQL: DEBUG
     org.hibernate.orm.jdbc.bind: TRACE
-
+    javax.management.remote.rmi: WARN
     sun.rmi: OFF
     sun.rmi.loader: OFF
     sun.rmi.transport: OFF
