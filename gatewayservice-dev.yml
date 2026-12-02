@@ -19,6 +19,28 @@ spring:
       httpclient:
         connect-timeout: 3000            
         response-timeout: 10s
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            allowedOriginPatterns:
+              - "*"
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - PATCH
+              - DELETE
+              - OPTIONS
+            allowedHeaders:
+              - "*"
+            exposedHeaders:
+              - Authorization
+              - X-Auth-Request-Id
+              - X-Request-Id
+              - X-Address-Id
+            allowCredentials: true
+            maxAge: 3600
       default-filters:
         - name : GlobalFilter
           args :
@@ -37,11 +59,26 @@ spring:
               args :
                 excludePaths :
                   - POST:/login/*
+                  - DELETE:/logout/*
                   - POST:/logout/*
                   - POST:/users
                   - GET:/address
                   - GET:/address/*
                   - POST:/jwt/reissue
+        - id : logservice-sse
+          uri : ${LOG_SERVICE_URI:http://127.0.0.1:514}
+          predicates :
+            - Path=/log/api/logs/stream
+          filters:
+            - RewritePath=/log/(?<segment>.*), /$\{segment}
+          metadata:
+            response-timeout: -1
+        - id : logservice
+          uri : ${LOG_SERVICE_URI:http://127.0.0.1:514}
+          predicates :
+            - Path=/log/**
+          filters:
+            - RewritePath=/log/(?<segment>.*), /$\{segment}
             
 
 jwt:

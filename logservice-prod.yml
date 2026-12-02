@@ -1,22 +1,44 @@
 server:
   port: 514
-  shutdown: graceful          # K8s 롤링 업데이트 시 처리 중인 요청 마무리
+  shutdown: graceful                    # K8s 롤링 업데이트 시 진행 중인 요청 및 배치 마무리
+  compression:
+    enabled: true                       # 대용량 로그 조회 API 응답 GZIP 압축
+    mime-types: application/json
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+    accept-count: 100
 
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   datasource:
-    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC&rewriteBatchedStatements=true&useServerPrepStmts=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
     username: ${MYSQL_USERNAME:root}
     password: ${MYSQL_PASSWORD:rootpassword}
     driver-class-name: com.mysql.cj.jdbc.Driver
-    #driver-class-name: org.mariadb.jdbc.Driver
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 10
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      keepalive-time: 300000
+      pool-name: LogServiceHikariPool
   jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
     properties:
       hibernate:
-        ddl-auto: update
-        show_sql: true         #모든 SQL문을 콘솔로 출력
-        format_sql: true       #JPA 실행쿼리 가독성있게 표현
-        use_sql_comments: true #SQL문 이외에 추가적인 정보 출력
-        dialect: org.hibernate.dialect.MariaDBDialect
+        show_sql: false
+        format_sql: false
+        use_sql_comments: false
+        dialect: org.hibernate.dialect.MySQLDialect
+        jdbc:
+          batch_size: 1000
+        order_inserts: true
+        order_updates: true
   security:
     user:
       name: root
@@ -26,34 +48,66 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:rootpassword}
-      timeout: 2s
-      connect-timeout: 2s
-      
+      timeout: 3s
+      connect-timeout: 3s
+      database: 0
+
 logging:
   level:
     ROOT: INFO
-    org.hibernate: INFO
+    com.msa.log: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: OFF
+    org.apache.kafka: WARN
+    com.zaxxer.hikari: INFO
 
 value:
+  log:
+    pipeline:
+      batch-size: 4000
+      flush-interval-ms: 1000
+      max-buffer-size: 20000
+      db-chunk-size: 1000
+      db-retry-max-attempts: 3
+      db-retry-backoff-ms: 1000
+      max-orphan-retry: 5
+      req-cache-ttl-seconds: 300
+      redis-loaded-ttl-seconds: 600
   kafka:
-    bootstrap-servers: kafka-service:9092
+    bootstrap-servers: ${KAFKA_SERVICE_URI:kafka-service:9092}
     consumer:
-          group-id: ${KAFKA_GROUP_ID:order-service-group}
-          auto-offset-reset: earliest
-          enable-auto-commit: false
-          key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-          value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-          partition-assignment-strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
-          concurrency: 3
+      group-id: ${KAFKA_GROUP_ID:order-service-group}
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      partition-assignment-strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+      max-poll-records: 4000
+      fetch-min-bytes: 65536
+      fetch-max-wait-ms: 300
+      max-partition-fetch-bytes: 10485760
+      fetch-max-bytes: 52428800
+      max-poll-interval-ms: 300000
+      poll-timeout-ms: 1000
+      req-concurrency: 2
+      step-concurrency: 6
+      res-concurrency: 2
+      retry-backoff-ms: 1000
+      retry-max-attempts: 3
     topics:
       log: log-topic
       log-req-topic: reqLogs
       log-step-topic: stepLogs
       log-res-topic: resLogs
-      
+      dlt-suffix: .DLT
+
 management:
   endpoints:
     web:
       exposure:
-        include: '*'
- 
+        include: health,info,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
