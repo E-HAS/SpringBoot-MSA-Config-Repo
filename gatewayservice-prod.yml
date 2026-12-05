@@ -1,6 +1,6 @@
 server:
   port: 8001
-  shutdown: graceful          # K8s 롤링 업데이트 시 처리 중인 요청 마무리
+  shutdown: graceful
 
 spring:
   main:
@@ -9,16 +9,17 @@ spring:
     timeout-per-shutdown-phase: 20s
   data:
     redis:
-      host: ${REDIS_HOST:localhost}
+      host: ${REDIS_HOST:redis-service}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:rootpassword}
+      database: 0
       timeout: 2s
       connect-timeout: 2s
   cloud:
     gateway:
       httpclient:
-        connect-timeout: 3000            
-        response-timeout: 10s
+        connect-timeout: 3000
+        response-timeout: 15s
       globalcors:
         add-to-simple-url-handler-mapping: true
         cors-configurations:
@@ -37,80 +38,128 @@ spring:
             exposedHeaders:
               - Authorization
               - X-Auth-Request-Id
+              - X-Service-Request-Id
               - X-Request-Id
+              - X-Token-Id
               - X-Address-Id
+              - Idempotency-Key
             allowCredentials: true
             maxAge: 3600
       default-filters:
-        - name : GlobalFilter
-          args :
-            baseMessage : Spring Cloud Gateway Global Filter
-            preLogger   : true
-            postLogger  : true
+        - name: GlobalFilter
+          args:
+            baseMessage: Spring Cloud Gateway Global Filter
+            preLogger: true
+            postLogger: true
       routes:
-        - id : authservice
-          uri: https://auth-service:443
-          predicates : 
+        - id: authservice
+          uri: ${AUTH_SERVICE_URI:https://auth-service:443}
+          predicates:
             - Path=/auth/**
           filters:
             - RewritePath=/auth/(?<segment>.*), /$\{segment}
-            - name : JwtAuthenticationFilter
-              args :
-                excludePaths :
+            - name: JwtAuthenticationFilter
+              args:
+                excludePaths:
                   - POST:/login/*
                   - DELETE:/logout/*
                   - POST:/logout/*
                   - POST:/users
                   - GET:/address
                   - GET:/address/*
+                  - POST:/address
+                  - PUT:/address/*
+                  - DELETE:/address/*
                   - POST:/jwt/reissue
-        - id : logservice-sse
-          uri: ${LOG_SERVICE_URI:http://log-service:514}
-          predicates :
+        - id: productservice
+          uri: ${PRODUCT_SERVICE_URI:https://product-service:8081}
+          predicates:
+            - Path=/product/**
+          filters:
+            - RewritePath=/product/(?<segment>.*), /$\{segment}
+            - name: JwtAuthenticationFilter
+              args:
+                excludePaths:
+                  - GET:/categories
+                  - GET:/categories/*
+                  - GET:/products
+                  - GET:/products/*
+                  - GET:/products/lotto
+        - id: orderservice
+          uri: ${ORDER_SERVICE_URI:https://order-service:8082}
+          predicates:
+            - Path=/order/**
+          filters:
+            - RewritePath=/order/(?<segment>.*), /$\{segment}
+            - name: JwtAuthenticationFilter
+              args:
+                excludePaths: []
+        - id: paymentservice
+          uri: ${PAYMENT_SERVICE_URI:https://payment-service:8083}
+          predicates:
+            - Path=/payment/**
+          filters:
+            - RewritePath=/payment/(?<segment>.*), /$\{segment}
+            - name: JwtAuthenticationFilter
+              args:
+                excludePaths: []
+        - id: batchservice-sse
+          uri: ${BATCH_SERVICE_URI:https://batch-service:8084}
+          predicates:
+            - Path=/batch/api/batch/network-flow/stream
+          filters:
+            - RewritePath=/batch/(?<segment>.*), /$\{segment}
+          metadata:
+            response-timeout: -1
+        - id: batchservice
+          uri: ${BATCH_SERVICE_URI:https://batch-service:8084}
+          predicates:
+            - Path=/batch/**
+          filters:
+            - RewritePath=/batch/(?<segment>.*), /$\{segment}
+        - id: logservice-sse
+          uri: ${LOG_SERVICE_URI:https://log-service:514}
+          predicates:
             - Path=/log/api/logs/stream
           filters:
             - RewritePath=/log/(?<segment>.*), /$\{segment}
           metadata:
             response-timeout: -1
-        - id : logservice
-          uri: ${LOG_SERVICE_URI:http://log-service:514}
-          predicates :
+        - id: logservice
+          uri: ${LOG_SERVICE_URI:https://log-service:514}
+          predicates:
             - Path=/log/**
           filters:
             - RewritePath=/log/(?<segment>.*), /$\{segment}
 
 jwt:
-  header : Authorization #X-AUTH-TOKEN
-  secretkey : ${JWT_SECRET} 
-  access-Token-expiration : 3600000    # 60 * 60 * 1000L ( 1시간 )
-  refresh-token-expiration : 604800000 #7 * 24 * 60 * 60 * 1000L ( 7일 )
+  header: Authorization
+  secretkey: ${JWT_SECRET}
+  access-Token-expiration: 3600000
+  refresh-token-expiration: 604800000
 
 value:
   kafka:
-    bootstrap-servers: kafka-service:9092
+    bootstrap-servers: ${KAFKA_SERVICE_URI:kafka-service:9092}
     key-serializer: org.apache.kafka.common.serialization.StringSerializer
     value-serializer: org.apache.kafka.common.serialization.StringSerializer
     topics:
       user: user-topic
       product: product-topic
       order: order-topic
+      payment: payment-topic
       log: log-topic
       log-req-topic: reqLogs
       log-step-topic: stepLogs
       log-res-topic: resLogs
 
-logging:
-  level:
-    com.msa.gateway: INFO
-    org.springframework.cloud.gateway: INFO
-
 management:
   server:
-    port: 9001                          
+    port: 9001
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:

@@ -1,8 +1,8 @@
 server:
   port: 514
-  shutdown: graceful                    # K8s 롤링 업데이트 시 진행 중인 요청 및 배치 마무리
+  shutdown: graceful
   compression:
-    enabled: true                       # 대용량 로그 조회 API 응답 GZIP 압축
+    enabled: true
     mime-types: application/json
   tomcat:
     threads:
@@ -14,7 +14,7 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 30s
   datasource:
-    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC&rewriteBatchedStatements=true&useServerPrepStmts=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
+    url: jdbc:mysql://${MYSQL_HOST:mysql-service}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC&rewriteBatchedStatements=true&useServerPrepStmts=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048
     username: ${MYSQL_USERNAME:root}
     password: ${MYSQL_PASSWORD:rootpassword}
     driver-class-name: com.mysql.cj.jdbc.Driver
@@ -28,38 +28,23 @@ spring:
   jpa:
     open-in-view: false
     hibernate:
-      ddl-auto: update
+      ddl-auto: none
     properties:
       hibernate:
         show_sql: false
-        format_sql: false
-        use_sql_comments: false
         dialect: org.hibernate.dialect.MySQLDialect
         jdbc:
           batch_size: 1000
         order_inserts: true
         order_updates: true
-  security:
-    user:
-      name: root
-      password: rootpassword
   data:
     redis:
-      host: ${REDIS_HOST:localhost}
+      host: ${REDIS_HOST:redis-service}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:rootpassword}
       timeout: 3s
       connect-timeout: 3s
-      database: 0
-
-logging:
-  level:
-    ROOT: INFO
-    com.msa.log: INFO
-    org.hibernate.SQL: WARN
-    org.hibernate.orm.jdbc.bind: OFF
-    org.apache.kafka: WARN
-    com.zaxxer.hikari: INFO
+      database: 2
 
 value:
   log:
@@ -76,7 +61,7 @@ value:
   kafka:
     bootstrap-servers: ${KAFKA_SERVICE_URI:kafka-service:9092}
     consumer:
-      group-id: ${KAFKA_GROUP_ID:order-service-group}
+      group-id: ${KAFKA_GROUP_ID:log-service-group}
       auto-offset-reset: earliest
       enable-auto-commit: false
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
@@ -105,7 +90,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,prometheus
   endpoint:
     health:
       probes:

@@ -1,0 +1,86 @@
+server:
+  port: 8084
+  shutdown: graceful
+  compression:
+    enabled: true
+    mime-types: application/json
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:mysql-service}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:Batch_db}?characterEncoding=UTF-8&serverTimezone=UTC&rewriteBatchedStatements=true
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:rootpassword}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 10
+      pool-name: BatchPrimaryHikariPool
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+  data:
+    redis:
+      host: ${REDIS_HOST:redis-service}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:rootpassword}
+      database: 6
+      timeout: 3s
+      connect-timeout: 3s
+
+value:
+  log-datasource:
+    url: jdbc:mysql://${MYSQL_HOST:mysql-service}:${MYSQL_PORT:3306}/${LOG_MYSQL_DATABASE:log_db}?characterEncoding=UTF-8&serverTimezone=UTC
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:rootpassword}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    maximum-pool-size: 15
+    minimum-idle: 5
+  redis:
+    netflow-database: 6
+    lotto-database: 7
+  batch:
+    network-flow:
+      interval-ms: 1000
+      hub-sido-code: "11"
+      hub-sgg-code: "11190"
+      hub-name: "서울 영등포구"
+      snapshot-ttl-sec: 10
+      timeline-retention-sec: 3600
+      pubsub-channel: "batch:netflow:live"
+    lotto:
+      cache-ttl-sec: 3600
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVICE_URI:kafka-service:9092}
+    topics:
+      log-req-topic: reqLogs
+      log-step-topic: stepLogs
+      log-res-topic: resLogs
+    producer:
+      delivery-timeout-ms: 15000
+      request-timeout-ms: 5000
+      max-block-ms: 1000
+
+service:
+  log:
+    propagate-steps-to-gateway: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never

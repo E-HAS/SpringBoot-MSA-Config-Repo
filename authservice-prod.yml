@@ -1,48 +1,36 @@
 server:
   port: 443
-  shutdown: graceful          # K8s 롤링 업데이트 시 처리 중인 요청 마무리
+  shutdown: graceful
 
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   datasource:
-    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:db}?characterEncoding=UTF-8&serverTimezone=UTC
+    url: jdbc:mysql://${MYSQL_HOST:mysql-service}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:auth_db}?characterEncoding=UTF-8&serverTimezone=UTC
     username: ${MYSQL_USERNAME:root}
     password: ${MYSQL_PASSWORD:rootpassword}
     driver-class-name: com.mysql.cj.jdbc.Driver
-    #driver-class-name: org.mariadb.jdbc.Driver
   jpa:
+    hibernate:
+      ddl-auto: validate
     properties:
       hibernate:
-        ddl-auto: update
-        show_sql: true         #모든 SQL문을 콘솔로 출력
-        format_sql: true       #JPA 실행쿼리 가독성있게 표현
-        use_sql_comments: true #SQL문 이외에 추가적인 정보 출력
-        dialect: org.hibernate.dialect.MariaDBDialect
-  security:
-    user:
-      name: root
-      password: rootpassword
+        dialect: org.hibernate.dialect.MySQLDialect
   data:
     redis:
-      host: ${REDIS_HOST:localhost}
+      host: ${REDIS_HOST:redis-service}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:rootpassword}
+      database: 0
       timeout: 2s
       connect-timeout: 2s
-      
-logging:
-  level:
-    ROOT: INFO
-    org.hibernate: INFO
-
-jwt:
-  header : Authorization #X-AUTH-TOKEN
-  secretkey : secretkeysecretkeysecretkeysecretkeysecretkeysecretkeysecretkeysecretkeysecretkeysecretkey
-  access-Token-expiration : 3600000    # 60 * 60 * 1000L ( 1시간 )
-  refresh-token-expiration : 604800000 #7 * 24 * 60 * 60 * 1000L ( 7일 )
 
 value:
+  redis:
+    jwt-database: 0
+    user-cache-database: 1
   kafka:
-    bootstrap-servers: kafka-service:9092
+    bootstrap-servers: ${KAFKA_SERVICE_URI:kafka-service:9092}
     key-serializer: org.apache.kafka.common.serialization.StringSerializer
     value-serializer: org.apache.kafka.common.serialization.StringSerializer
     topics:
@@ -51,10 +39,28 @@ value:
       log-req-topic: reqLogs
       log-step-topic: stepLogs
       log-res-topic: resLogs
-      
+    producer:
+      delivery-timeout-ms: 15000
+      request-timeout-ms: 5000
+      max-block-ms: 1000
+
+jwt:
+  header: Authorization
+  secretkey: ${JWT_SECRET}
+  access-Token-expiration: 3600000
+  refresh-token-expiration: 604800000
+
+auth:
+  log:
+    propagate-steps-to-gateway: true
+
 management:
   endpoints:
     web:
       exposure:
-        include: '*'
- 
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never

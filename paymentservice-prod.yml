@@ -1,0 +1,67 @@
+server:
+  port: 8083
+  shutdown: graceful
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:mysql-service}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:payment_db}?characterEncoding=UTF-8&serverTimezone=UTC
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:rootpassword}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 30
+      minimum-idle: 10
+      pool-name: PaymentServiceHikariPool
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+  data:
+    redis:
+      host: ${REDIS_HOST:redis-service}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:rootpassword}
+      database: 5
+      timeout: 2s
+      connect-timeout: 2s
+
+value:
+  services:
+    order-uri: ${ORDER_SERVICE_URI:https://order-service:8082}
+  payment:
+    idempotency-processing-ttl-sec: 10
+    idempotency-completed-ttl-sec: 86400
+  lock:
+    wait-timeout-ms: 3000
+    lease-time-ms: 5000
+    retry-interval-ms: 30
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVICE_URI:kafka-service:9092}
+    topics:
+      log-req-topic: reqLogs
+      log-step-topic: stepLogs
+      log-res-topic: resLogs
+    producer:
+      delivery-timeout-ms: 15000
+      request-timeout-ms: 5000
+      max-block-ms: 1000
+
+service:
+  log:
+    propagate-steps-to-gateway: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
